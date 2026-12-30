@@ -53,6 +53,19 @@ pub enum Mode {
     Exact,
 }
 
+/// One speech segment found by Silero VAD and the language TinyLID detected in it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedSegment {
+    /// Start sample in the original 16 kHz mono audio.
+    pub start: usize,
+    /// End sample (exclusive) in the original audio.
+    pub end: usize,
+    /// Language code to pass to the recognizer for this segment.
+    pub language: String,
+    /// TinyLID probability among the supplied candidates.
+    pub probability: f32,
+}
+
 struct Layer {
     ln1: (Vec<f32>, Vec<f32>),
     qkv: Linear, // fused [q * (1/sqrt(dh)); k; v] (3d x d)
@@ -603,6 +616,24 @@ impl Model {
             return None;
         }
         pick(&self.langs, &self.sisters, &self.predict_parallel(x, Mode::Fast), candidates)
+    }
+
+    /// Silero VAD speech segments with a TinyLID language decision for each segment.
+    ///
+    /// Each returned range is a sample range in the original 16 kHz mono audio, padded the same way as
+    /// [`Self::speech_ranges`]. Pass `candidates` such as `&["zh", "en"]` to restrict each segment's decision.
+    /// Segments where TinyLID finds no candidate language are omitted.
+    pub fn detect_segments(&self, audio: &[f32], candidates: &[&str]) -> Vec<DetectedSegment> {
+        let Some(ranges) = self.speech_ranges(audio) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (start, end) in ranges {
+            if let Some((language, probability)) = self.detect(&audio[start..end], candidates) {
+                out.push(DetectedSegment { start, end, language, probability });
+            }
+        }
+        out
     }
 
     /// Whisper log-mel: (frames x n_mels), frames = audio.len() / HOP.
